@@ -531,6 +531,8 @@ class PPO:
                 actions, logprobs, _, values = self.net.get_action_and_value(obs)
 
             act_np = actions.cpu().numpy()
+            if self.cfg.continuous:
+                act_np = act_np.reshape(self.envs.action_space.shape)
             next_obs_np, rewards_np, terminated_np, truncated_np, _ = self.envs.step(
                 act_np
             )
@@ -1002,7 +1004,7 @@ if __name__ == "__main__":
         env_id="HalfCheetah-v5",
         continuous=True,
         n_steps=2048,
-        n_envs=8,
+        n_envs=1,
         n_epochs=100,
         batch_size=64,
         gamma=0.99,
@@ -1011,8 +1013,8 @@ if __name__ == "__main__":
         vf_coef=0.5,
         ent_coef=0.01,
         lr=3e-4,
-        total_timesteps=1000,
-        eval_interval=1000,  # evaluate every 10k training steps
+        total_timesteps=100,
+        eval_interval=10_000,  # evaluate every 10k training steps
         log_dir="runs",
         video_episodes=3,
     )
