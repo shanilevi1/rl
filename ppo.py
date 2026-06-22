@@ -318,9 +318,9 @@ class ExperimentLogger:
         self.run_dir = run_dir
         self._t0 = time.time()
 
-        self._train_f = open(os.path.join(run_dir, "training_log.csv"), "w", newline="")
-        self._action_f = open(os.path.join(run_dir, "action_log.csv"), "w", newline="")
-        self._eval_f = open(os.path.join(run_dir, "eval_log.csv"), "w", newline="")
+        self._train_f = open(os.path.join(run_dir, "training_log.csv"), "a", newline="")
+        self._action_f = open(os.path.join(run_dir, "action_log.csv"), "a", newline="")
+        self._eval_f = open(os.path.join(run_dir, "eval_log.csv"), "a", newline="")
 
         self._train_w = csv.DictWriter(self._train_f, fieldnames=self.TRAIN_FIELDS)
         self._action_w = csv.DictWriter(self._action_f, fieldnames=self.ACTION_FIELDS)
@@ -1129,23 +1129,57 @@ class PPO:
 
 
 if __name__ == "__main__":
+    # config = PPOConfig(
+    #     env_id="HalfCheetah-v5",
+    #     continuous=True,
+    #     n_steps=2048,
+    #     n_envs=1,
+    #     n_epochs=10,
+    #     batch_size=64,
+    #     gamma=0.99,
+    #     gae_lambda=0.95,
+    #     clip_eps=0.2,
+    #     vf_coef=0.5,
+    #     ent_coef=0.005,  # small but nonzero entropy bonus
+    #     lr=3e-4,
+    #     total_timesteps=10_000_000,
+    #     eval_interval=10_000,
+    #     checkpoint_interval=500_000,
+    # )
+
+    # config = PPOConfig(
+    #     env_id="HalfCheetah-v5",
+    #     continuous=True,
+    #     n_steps=2048,
+    #     n_envs=1,
+    #     n_epochs=10,
+    #     batch_size=64,
+    #     gamma=0.999,  # much longer horizon
+    #     gae_lambda=0.95,
+    #     clip_eps=0.2,
+    #     vf_coef=0.5,
+    #     ent_coef=0.0,
+    #     lr=3e-4,
+    #     total_timesteps=10_000_000,
+    #     eval_interval=10_000,
+    #     checkpoint_interval=500_000,
+    # )
+
     config = PPOConfig(
         env_id="HalfCheetah-v5",
         continuous=True,
         n_steps=2048,
-        n_envs=4,
-        n_epochs=100,
-        batch_size=128,
+        n_envs=1,
+        n_epochs=10,
+        batch_size=64,
         gamma=0.99,
         gae_lambda=0.95,
-        clip_eps=0.2,
+        clip_eps=0.1,  # tighter clip — more conservative updates
         vf_coef=0.5,
-        ent_coef=0.01,
-        lr=3e-4,
-        total_timesteps=10_000000,
-        eval_interval=10_000,  # evaluate every 10k training steps
-        log_dir="runs",
-        video_episodes=3,
+        ent_coef=0.0,
+        lr=1e-3,  # higher lr
+        total_timesteps=10_000_000,
+        eval_interval=10_000,
         checkpoint_interval=500_000,
     )
 
