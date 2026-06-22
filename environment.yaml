@@ -1,0 +1,13 @@
+name: rl
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12
+  - pip
+  - pip:
+      - torch==2.8.0
+      - "gymnasium[mujoco]==1.1.1"
+      - gymnasium[other]
+      - numpy==2.0.2
+      - opencv-python==4.13.0.92
+      - matplotlib
