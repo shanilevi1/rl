@@ -676,7 +676,7 @@ class PPO:
 
         while timestep < cfg.total_timesteps:
             ep_returns, ep_lengths = self.collect_rollout()
-            timestep += cfg.n_steps
+            timestep += cfg.n_steps * cfg.n_envs
             update += 1
             metrics = self.update()
 
