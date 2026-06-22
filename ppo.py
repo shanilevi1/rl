@@ -64,6 +64,7 @@ class PPOConfig:
     video_episodes: int = 3  # how many episodes to record in record_video()
     eval_interval: int = 10000  # evaluate every this many training timesteps
     n_eval_episodes: int = 10  # episodes per evaluation (more = lower variance)
+    checkpoint_interval: int = 500000
 
     @property
     def buffer_size(self) -> int:
@@ -437,20 +438,106 @@ def make_env(env_id: str):
     return thunk
 
 
+# Keys that define a "same experiment" — logging/video keys excluded
+_TRAINING_KEYS = [
+    "env_id",
+    "continuous",
+    "n_steps",
+    "n_envs",
+    "n_epochs",
+    "batch_size",
+    "gamma",
+    "gae_lambda",
+    "clip_eps",
+    "vf_coef",
+    "ent_coef",
+    "max_grad_norm",
+    "lr",
+    "total_timesteps",
+]
+
+
+def _find_existing_run(config: PPOConfig) -> Optional[str]:
+    """
+    Scan all subdirectories of config.log_dir for a config.csv whose
+    training hyperparameters match the current config exactly.
+
+    Returns the run directory if a matching checkpoint exists, else None.
+    Only _TRAINING_KEYS are compared — logging/video settings are ignored
+    so you can change eval_interval etc. without triggering a new run.
+    """
+    runs_root = config.log_dir
+    if not os.path.isdir(runs_root):
+        return None
+
+    current = {k: str(getattr(config, k)) for k in _TRAINING_KEYS}
+
+    for run_name in sorted(os.listdir(runs_root)):
+        run_dir = os.path.join(runs_root, run_name)
+        config_csv = os.path.join(run_dir, "config.csv")
+        ckpt_path = os.path.join(run_dir, "checkpoint.pt")
+
+        if not os.path.isfile(config_csv):
+            continue
+        if not os.path.isfile(ckpt_path):
+            continue  # no checkpoint to resume from
+
+        with open(config_csv, newline="") as f:
+            saved = next(csv.DictReader(f), None)
+        if saved is None:
+            continue
+
+        if all(saved.get(k) == current[k] for k in _TRAINING_KEYS):
+            return run_dir
+
+    return None
+
+
 class PPO:
     def __init__(self, config: PPOConfig):
-        config.resolve_run_name()
         self.cfg = config
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-        # Run directory: runs/<run_name>/
+        # ── Check for an existing run with the same config ────────
+        existing = _find_existing_run(config)
+        if existing:
+            ckpt = torch.load(
+                os.path.join(existing, "checkpoint.pt"), map_location=self.device
+            )
+            resumed_ts = ckpt["timestep"]
+            if resumed_ts >= config.total_timesteps:
+                print(f"\n✓ Found completed run at: {existing}")
+                print(
+                    f"  Trained for {resumed_ts:,} / {config.total_timesteps:,} timesteps."
+                )
+                print(f"  Nothing to do — loading weights and returning.\n")
+                # Still set up the network so the object is usable
+                config.resolve_run_name()
+                self.run_dir = existing
+                self._setup(config, load_ckpt=ckpt)
+                return
+            else:
+                print(f"\n↩  Resuming existing run: {existing}")
+                print(
+                    f"   Progress: {resumed_ts:,} / {config.total_timesteps:,} timesteps\n"
+                )
+                config.run_name = os.path.basename(existing)
+                self.run_dir = existing
+                self._setup(config, load_ckpt=ckpt)
+                return
+
+        # ── Fresh run ─────────────────────────────────────────────
+        config.resolve_run_name()
         self.run_dir = os.path.join(config.log_dir, config.run_name)
         os.makedirs(self.run_dir, exist_ok=True)
+        print(f"\n★  Starting new run: {config.run_name}\n")
+        self._setup(config, load_ckpt=None)
 
-        # Save config as CSV for reproducibility
+    def _setup(self, config: PPOConfig, load_ckpt: Optional[dict]):
+        """Build network, optimizer, buffer, logger. Optionally load checkpoint."""
+        os.makedirs(self.run_dir, exist_ok=True)
         self._save_config()
 
-        # Vectorized environments
         env_fns = [make_env(config.env_id) for _ in range(config.n_envs)]
         VecEnvCls = AsyncVectorEnv if config.async_envs else SyncVectorEnv
         self.envs = VecEnvCls(env_fns)
@@ -463,7 +550,9 @@ class PPO:
         )
 
         self.net = ActorCritic(obs_dim, act_dim, config.continuous).to(self.device)
-        self.optimizer = optim.Adam(self.net.parameters(), lr=config.lr, eps=1e-5)
+        self.optimizer = optim.AdamW(
+            self.net.parameters(), lr=config.lr, eps=1e-5, weight_decay=0.0
+        )
         self.buffer = RolloutBuffer(
             config.n_steps,
             config.n_envs,
@@ -474,18 +563,25 @@ class PPO:
         )
         self.logger = ExperimentLogger(self.run_dir)
 
-        print(f"\nRun: {config.run_name}", flush=True)
+        # Restore weights + optimizer from checkpoint if resuming
+        self._start_timestep = 0
+        if load_ckpt is not None:
+            self.net.load_state_dict(load_ckpt["model"])
+            self.optimizer.load_state_dict(load_ckpt["optimizer"])
+            self._start_timestep = load_ckpt["timestep"]
+            print(
+                f"   Loaded checkpoint — resuming from timestep {self._start_timestep:,}"
+            )
+
         print(
             f"PPO | env={config.env_id} | n_envs={config.n_envs} | "
-            f"obs={obs_dim} | act={act_dim} | device={self.device}",
-            flush=True,
+            f"obs={obs_dim} | act={act_dim} | device={self.device}"
         )
         print(
             f"     buffer_size={config.buffer_size} "
-            f"({config.n_steps} steps × {config.n_envs} envs)",
-            flush=True,
+            f"({config.n_steps} steps × {config.n_envs} envs)"
         )
-        print(f"     logs → {self.run_dir}/\n", flush=True)
+        print(f"     logs → {self.run_dir}/\n")
 
     def _save_config(self):
         """Save all hyperparameters to config.csv so every run is reproducible."""
@@ -670,9 +766,12 @@ class PPO:
 
     def train(self):
         cfg = self.cfg
-        timestep = 0
+        timestep = self._start_timestep  # 0 for fresh runs, >0 when resuming
         update = 0
         next_eval_at = cfg.eval_interval  # first eval at 10k steps
+        next_ckpt_at = (
+            timestep // cfg.checkpoint_interval + 1
+        ) * cfg.checkpoint_interval
 
         while timestep < cfg.total_timesteps:
             ep_returns, ep_lengths = self.collect_rollout()
@@ -684,6 +783,12 @@ class PPO:
             self.logger.log_update(
                 timestep, update, ep_returns, ep_lengths, metrics, self.buffer
             )
+
+            # ── Periodic checkpoint ───────────────────────────────
+            if timestep >= next_ckpt_at:
+                self._save_checkpoint(timestep)
+                next_ckpt_at += cfg.checkpoint_interval
+
             # ── Evaluation every eval_interval timesteps ──────────
             if timestep >= next_eval_at:
                 eval_rewards = self.evaluate()
@@ -708,9 +813,37 @@ class PPO:
                     flush=True,
                 )
 
+        # ── End of training ───────────────────────────────────────
+        # Final checkpoint marks this run as complete
+        self._save_checkpoint(timestep)
+
+        eval_rewards = self.evaluate()
+        self.logger.log_eval(timestep, eval_rewards)
+        print(
+            f"\n  [FINAL EVAL] "
+            f"mean={np.mean(eval_rewards):>8.2f} ± {np.std(eval_rewards):.2f}"
+        )
+
         self.envs.close()
         self.logger.close()
-        print("Training complete.", flush=True)
+        print("Training complete.")
+
+    def _save_checkpoint(self, timestep: int):
+        """
+        Save model weights + optimizer state + current timestep.
+        This is everything needed to resume training exactly where it left off.
+        Overwrites the same file each time so only the latest checkpoint is kept.
+        """
+        path = os.path.join(self.run_dir, "checkpoint.pt")
+        torch.save(
+            {
+                "timestep": timestep,
+                "model": self.net.state_dict(),
+                "optimizer": self.optimizer.state_dict(),
+            },
+            path,
+        )
+        print(f"  [CKPT] Saved checkpoint at timestep {timestep:,} → {path}")
 
     # ── Video recording + policy introspection ───────────────────
 
@@ -995,28 +1128,25 @@ class PPO:
         print(f"Model loaded from {path}")
 
 
-# ─────────────────────────────────────────────
-#  Entry point
-# ─────────────────────────────────────────────
-
 if __name__ == "__main__":
     config = PPOConfig(
         env_id="HalfCheetah-v5",
         continuous=True,
         n_steps=2048,
-        n_envs=8,
+        n_envs=4,
         n_epochs=100,
-        batch_size=64,
+        batch_size=128,
         gamma=0.99,
         gae_lambda=0.95,
         clip_eps=0.2,
         vf_coef=0.5,
         ent_coef=0.01,
         lr=3e-4,
-        total_timesteps=100,
+        total_timesteps=10_000000,
         eval_interval=10_000,  # evaluate every 10k training steps
         log_dir="runs",
         video_episodes=3,
+        checkpoint_interval=500_000,
     )
 
     agent = PPO(config)
