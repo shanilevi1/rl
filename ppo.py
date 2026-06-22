@@ -1004,7 +1004,7 @@ if __name__ == "__main__":
         env_id="HalfCheetah-v5",
         continuous=True,
         n_steps=2048,
-        n_envs=1,
+        n_envs=8,
         n_epochs=100,
         batch_size=64,
         gamma=0.99,
